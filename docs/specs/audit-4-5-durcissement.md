@@ -47,8 +47,9 @@ relatives et passent par `safe_join`.
     conservent la première erreur. Les totaux ZIP/RAR/7z connus sont bornés à
     100 000 entrées avant traitement ; le prépass RAR ne peut pas accumuler une
     entrée supplémentaire au-delà de cette limite. Les erreurs natives de format
-    ou de CRC ne sont pas converties en mot de passe ; seul un `InvalidData`
-    ambigu avec mot de passe peut encore être classé `PasswordRequired`.
+    ou de CRC ne sont pas converties en mot de passe ; seules les erreurs
+    `InvalidData` ou `UnexpectedEof` ambiguës avec mot de passe peuvent encore
+    être classées `PasswordRequired`.
 12. Toute partie de volume non régulière est refusée, même si la partie demandée
     existe. Le test d'intégrité TAR refuse aussi les doublons comme le listing et
     l'extraction. Les entrées TAR GNU sparse/contigues sont lues comme fichiers
@@ -69,8 +70,9 @@ relatives et passent par `safe_join`.
   disque temporairement avant le rollback ; une fixture malformée et un fork ou
   un processus natif avec limite sont nécessaires pour une garantie complète.
 - Le format 7z ne permet pas toujours de distinguer un mauvais mot de passe d'une
-  charge utile corrompue produisant la même erreur `InvalidData`. Les erreurs
-  natives de format/CRC sont préservées ; ce fallback ambigu reste documenté.
+  charge utile corrompue produisant la même erreur `InvalidData` ou
+  `UnexpectedEof`. Les erreurs natives de format/CRC sont préservées ; ce
+  fallback ambigu reste documenté.
 - Les alias Windows (ADS, noms réservés, points/espaces finaux) et la CI
   Windows/Linux/macOS doivent être validés sur les plateformes concernées.
 - Le verrouillage contre un attaquant local changeant les liens pendant une

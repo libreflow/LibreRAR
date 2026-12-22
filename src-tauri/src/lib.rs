@@ -192,16 +192,21 @@ fn command_io_error(error: io::Error) -> CommandError {
 
 /// Les décodeurs 7z signalent un mauvais mot de passe par une erreur I/O.
 /// Les erreurs natives de format/CRC sont conservées : avec un mot de passe
-/// correct, une charge utile corrompue ne doit pas rouvrir le prompt. Seule
-/// une erreur de décodage ambiguë `InvalidData` peut encore suggerer un mot de
-/// passe incorrect.
+/// correct, une charge utile corrompue ne doit pas rouvrir le prompt. Seules
+/// les erreurs de décodage ambiguës `InvalidData` ou `UnexpectedEof` peuvent
+/// encore suggérer un mot de passe incorrect.
 fn sevenz_read_error(error: io::Error, password_provided: bool) -> CommandError {
     if sevenz_error_matches(&error, is_sevenz_resource_error)
         || sevenz_error_matches(&error, is_sevenz_non_password_error)
     {
         return CommandError::failed(error);
     }
-    if password_provided && error.kind() == io::ErrorKind::InvalidData {
+    if password_provided
+        && matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        )
+    {
         CommandError::password_required()
     } else {
         command_io_error(error)
@@ -3921,10 +3926,24 @@ mod tests {
         symlink(&outside, &zip_dest).unwrap();
         symlink(&outside, &sevenz_dest).unwrap();
         symlink(&outside, &tar_dest).unwrap();
-        assert!(create_zip_inner(None, None, "", &zip_dest, &[source_dir.clone()], None).is_err());
-        assert!(
-            create_sevenz_inner(None, None, "", &sevenz_dest, &[source_dir.clone()], None).is_err()
-        );
+        assert!(create_zip_inner(
+            None,
+            None,
+            "",
+            &zip_dest,
+            std::slice::from_ref(&source_dir),
+            None
+        )
+        .is_err());
+        assert!(create_sevenz_inner(
+            None,
+            None,
+            "",
+            &sevenz_dest,
+            std::slice::from_ref(&source_dir),
+            None
+        )
+        .is_err());
         assert!(create_tar_inner(None, None, "", &tar_dest, &[source_dir], "targz").is_err());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "ne pas écraser");
 
