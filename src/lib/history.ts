@@ -45,16 +45,18 @@ export function pushRecentArchive(
   try {
     storage.setItem(HISTORY_KEY, JSON.stringify(next));
   } catch {
-    // Historique indisponible (stockage plein/bloqué) : non bloquant.
+    // Ne pas présenter comme persistée une entrée que le stockage a refusée.
+    return loadHistory(storage);
   }
   return next;
 }
 
-/** Efface l'historique. */
-export function clearHistory(storage: Storage = window.localStorage): void {
+/** Efface l'historique et indique si la suppression a réussi. */
+export function clearHistory(storage: Storage = window.localStorage): boolean {
   try {
     storage.removeItem(HISTORY_KEY);
+    return true;
   } catch {
-    // Ignoré : non bloquant.
+    return false;
   }
 }

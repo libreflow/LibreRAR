@@ -71,6 +71,7 @@ export function implicitDirectories(entries: ArchiveEntry[]): ArchiveEntry[] {
         size: 0,
         compressedSize: 0,
         isDir: true,
+        encrypted: false,
       });
     }
   };

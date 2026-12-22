@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 interface BalatroPopupProps {
   /** Éloge affiché en titre. */
@@ -32,10 +32,14 @@ export function pickPraise(): string {
  * Décoratif — caché aux lecteurs d'écran.
  */
 export default function BalatroPopup({ praise, caption, chips, mult, onDone }: BalatroPopupProps) {
+  const onDoneRef = useRef(onDone);
   useEffect(() => {
-    const timer = window.setTimeout(onDone, 4500);
-    return () => window.clearTimeout(timer);
+    onDoneRef.current = onDone;
   }, [onDone]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => onDoneRef.current(), 4500);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return (
     <div

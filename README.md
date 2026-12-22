@@ -34,13 +34,16 @@ _(à venir)_
 
 ### Prérequis
 
-- [Node.js](https://nodejs.org) ≥ 20
+- [Node.js](https://nodejs.org) `^22.22.2 || ^24.15.0 || >=26.0.0`
 - [Rust](https://www.rust-lang.org/tools/install) (toolchain stable)
+
+Le gestionnaire de paquets de référence est **npm** ; utiliser `npm ci` pour
+reproduire l'installation depuis `package-lock.json`.
 
 ### Développement
 
 ```bash
-npm install
+npm ci
 npm run tauri dev
 ```
 
@@ -80,7 +83,7 @@ Formats gérés par le backend :
 | ------------- | ------- | -------------- | ----------------- | ----------------- |
 | ZIP/JAR       | ✅      | ✅ (sélective) | ✅                | `zip`             |
 | RAR           | ✅      | ✅ (sélective) | ❌ (propriétaire) | `unrar`           |
-| 7z            | ✅      | ✅ (sélective) | ✅ (LZMA2)        | `sevenz-rust`     |
+| 7z            | ✅      | ✅ (sélective) | ✅ (LZMA2)        | `sevenz-rust2`    |
 | TAR/GZ/XZ/ZST | ✅      | ✅ (sélective) | ✅ (gz, zst)      | `tar` + décodeurs |
 
 ## Licence

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openPath } from "@tauri-apps/plugin-opener";
 import type {
   ArchiveEntry,
   ArchiveFormat,
@@ -30,6 +30,7 @@ import {
   type OperationProgress,
 } from "./lib/archiveApi";
 import { isTauri } from "./lib/platform";
+import { ensureVolumeBase, isVolumePartName } from "./lib/volumes";
 import { clearHistory, loadHistory, pushRecentArchive } from "./lib/history";
 import {
   createPasswordError,
@@ -44,6 +45,7 @@ import CreatePanel from "./components/CreatePanel";
 import SettingsPanel from "./components/SettingsPanel";
 import SplitPanel from "./components/SplitPanel";
 import PreviewModal, { type PreviewData } from "./components/PreviewModal";
+import PasswordPrompt from "./components/PasswordPrompt";
 import BalatroPopup, { pickPraise } from "./components/BalatroPopup";
 import {
   CircleCheckIcon,
@@ -60,6 +62,11 @@ interface OpenArchive {
   format: ArchiveFormat;
   entries: ArchiveEntry[];
 }
+
+type PendingAction =
+  | { kind: "open"; path: string }
+  | { kind: "extract"; path: string; destDir: string; selection: string[] }
+  | { kind: "test"; path: string };
 
 const ARCHIVE_FILTERS = [
   {
@@ -93,7 +100,9 @@ const STATUS_AUTO_DISMISS_MS = 6000;
 
 export default function App() {
   const [archive, setArchive] = useState<OpenArchive | null>(null);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [creating, setCreating] = useState(false);
   const [sources, setSources] = useState<string[]>([]);
@@ -130,15 +139,11 @@ export default function App() {
   // Archives récemment ouvertes (stockage local).
   const [history, setHistory] = useState<RecentArchive[]>(() => loadHistory());
   const [confirmClose, setConfirmClose] = useState(false);
-  // Archive dont la lecture (ou l'extraction) a échoué : mot de passe
-  // probablement requis. `pendingExtract` garde les paramètres d'une
-  // extraction échouée pour rejouer avec le mot de passe saisi.
-  const [pendingPath, setPendingPath] = useState<string | null>(null);
+  // Action à rejouer après une erreur de mot de passe. L'union discriminée
+  // évite de transformer un test en simple listing ou de rejouer une
+  // extraction périmée.
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [pendingPassword, setPendingPassword] = useState("");
-  const [pendingExtract, setPendingExtract] = useState<{
-    destDir: string;
-    selection: string[];
-  } | null>(null);
   // Easter egg : dernier résultat d'opération, affiché par la séquence « JIMBO ».
   const [lastResult, setLastResult] = useState<OperationResult | null>(null);
   const [showBalatro, setShowBalatro] = useState(false);
@@ -152,6 +157,8 @@ export default function App() {
   const [cancellable, setCancellable] = useState(false);
   const [extractDest, setExtractDest] = useState<string | null>(null);
   const opIdRef = useRef("");
+  const operationGenerationRef = useRef(0);
+  const operationIdCounterRef = useRef(0);
   // Le handler de glisser-déposer doit ignorer les drops pendant une
   // opération même quand sa closure est déjà enregistrée.
   const busyRef = useRef(false);
@@ -176,12 +183,111 @@ export default function App() {
 
   /** Démarre une opération annulable : nouvel identifiant d'annulation. */
   const beginOperation = () => {
-    const id = crypto.randomUUID();
+    let id: string;
+    try {
+      id = crypto.randomUUID();
+    } catch {
+      // Un contexte non sécurisé ou un navigateur sans randomUUID ne doit
+      // pas laisser l’UI bloquée avant l’entrée dans le try des opérations.
+      id = `op-${Date.now()}-${++operationIdCounterRef.current}`;
+    }
     opIdRef.current = id;
     setProgress(null);
     setCancellable(true);
     return id;
   };
+
+  /** Purge les états liés à l'archive courante, sans toucher à ses données. */
+  const resetArchiveSession = useCallback(() => {
+    setPendingAction(null);
+    setPendingPassword("");
+    setConfirmClose(false);
+    setPreview(null);
+    setSplitOpen(false);
+    setSettingsOpen(false);
+    setExtractDest(null);
+  }, []);
+
+  const startUiOperation = useCallback((action = "operation") => {
+    const generation = ++operationGenerationRef.current;
+    // Invalide aussi les événements de progression de l'opération précédente.
+    opIdRef.current = "";
+    busyRef.current = true;
+    setBusy(true);
+    setBusyAction(action);
+    setProgress(null);
+    setCancellable(false);
+    // Une nouvelle opération ne doit pas réutiliser le prompt ou le lien
+    // vers un dossier d'extraction d'une session précédente.
+    setPendingAction(null);
+    setPendingPassword("");
+    setPreview(null);
+    setSplitOpen(false);
+    setSettingsOpen(false);
+    setExtractDest(null);
+    return generation;
+  }, []);
+
+  const finishUiOperation = useCallback((generation: number) => {
+    if (operationGenerationRef.current !== generation) return;
+    busyRef.current = false;
+    setBusy(false);
+    setBusyAction(null);
+    setProgress(null);
+    setCancellable(false);
+  }, []);
+
+  const isCurrentUiOperation = useCallback(
+    (generation: number) => operationGenerationRef.current === generation,
+    [],
+  );
+
+  const reportNativeError = useCallback((action: string, error: unknown) => {
+    setStatus({
+      kind: "error",
+      message: `${action} : ${asAppError(error).message}`,
+    });
+  }, []);
+
+  const updateSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    if (!saveSettings(next)) {
+      setStatus({
+        kind: "error",
+        message: "Impossible d'enregistrer les paramètres localement.",
+      });
+    }
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (error) {
+        reportNativeError("Impossible de copier dans le presse-papiers", error);
+      }
+    },
+    [reportNativeError],
+  );
+
+  const revealFolder = useCallback(
+    async (path: string) => {
+      try {
+        await openPath(path);
+      } catch (error) {
+        reportNativeError("Impossible d'ouvrir le dossier", error);
+      }
+    },
+    [reportNativeError],
+  );
+
+  const cancelCurrentOperation = useCallback(async () => {
+    try {
+      await cancelOperation(opIdRef.current);
+    } catch (error) {
+      reportNativeError("Impossible d'annuler l'opération", error);
+    }
+  }, [reportNativeError]);
 
   // Thème : attribut data-theme sur <html> ; absent => suit le système.
   useEffect(() => {
@@ -220,10 +326,6 @@ export default function App() {
     return stopChiptune;
   }, [balatroMode]);
 
-  useEffect(() => {
-    saveSettings(settings);
-  }, [settings]);
-
   // Réarmement de la confirmation de fermeture après 3 s sans clic.
   useEffect(() => {
     if (!confirmClose) return;
@@ -249,12 +351,18 @@ export default function App() {
     }
     // Réarme la confirmation : la prochaine archive ne doit pas se
     // fermer en un seul clic tant que le délai n'est pas écoulé.
-    setConfirmClose(false);
+    resetArchiveSession();
+    setStatus(null);
+    setCreating(false);
     setArchive(null);
   };
 
   const openArchive = useCallback(
-    async (path: string, password: string | null = null, announce = true) => {
+    async (
+      path: string,
+      password: string | null = null,
+      announce = true,
+    ): Promise<boolean> => {
       const name = fileNameOf(path);
       const format = detectFormat(name);
       if (!format) {
@@ -262,28 +370,34 @@ export default function App() {
           kind: "error",
           message: `Format non pris en charge : ${name}`,
         });
-        return;
+        return false;
       }
+      resetArchiveSession();
       // Le listing n'est ni annulable ni progressive : masque le bouton
       // ANNULER d'une opération précédente (ex. création terminée).
-      setCancellable(false);
-      setProgress(null);
-      setBusy(true);
-      setStatus(null);
+      const generation = startUiOperation("open");
+      if (announce) setStatus(null);
       try {
         const rawEntries = await listArchive(path, password);
+        if (!isCurrentUiOperation(generation)) return false;
         const entries = sortEntries(implicitDirectories(rawEntries));
         setArchive({ path, name, format, entries });
+        setArchiveRevision((revision) => revision + 1);
         setHistory(pushRecentArchive(path));
-        setPendingPath(null);
-        setPendingExtract(null);
+        setPendingAction(null);
+        setPendingPassword("");
+        // Une ouverture réussie doit sortir du mode création, sinon le
+        // CreatePanel masque l'archive qui vient d'être chargée.
+        setCreating(false);
         if (announce) {
           setStatus({
             kind: "info",
             message: `${entries.filter((e) => !e.isDir).length} fichier(s) — ${name}`,
           });
         }
+        return true;
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return false;
         const appError = asAppError(error);
         setStatus({
           kind: "error",
@@ -292,21 +406,44 @@ export default function App() {
         // Le prompt de mot de passe n'apparaît que si le backend signale
         // un mot de passe manquant/incorrect (pas pour un fichier corrompu).
         if (appError.kind === "passwordRequired") {
-          setPendingPath(path);
+          setPendingAction({ kind: "open", path });
         }
+        return false;
       } finally {
-        setBusy(false);
+        finishUiOperation(generation);
       }
     },
-    [],
+    [
+      resetArchiveSession,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+    ],
   );
 
   const chooseArchive = useCallback(async () => {
-    const path = await open({ multiple: false, filters: ARCHIVE_FILTERS });
-    if (typeof path === "string" && path.length > 0) {
-      await openArchive(path);
+    if (busyRef.current) return;
+    const generation = startUiOperation("open");
+    try {
+      const path = await open({ multiple: false, filters: ARCHIVE_FILTERS });
+      if (!isCurrentUiOperation(generation)) return;
+      if (typeof path === "string" && path.length > 0) {
+        await openArchive(path);
+      }
+    } catch (error) {
+      if (isCurrentUiOperation(generation)) {
+        reportNativeError("Impossible d'ouvrir le dialogue", error);
+      }
+    } finally {
+      finishUiOperation(generation);
     }
-  }, [openArchive]);
+  }, [
+    openArchive,
+    startUiOperation,
+    finishUiOperation,
+    isCurrentUiOperation,
+    reportNativeError,
+  ]);
 
   // Glisser-déposer d'une archive sur la fenêtre (Tauri uniquement).
   // Seule la première archive est ouverte.
@@ -326,8 +463,8 @@ export default function App() {
         return;
       }
       void (async () => {
-        await openArchive(path);
-        if (paths.length > 1) {
+        const opened = await openArchive(path);
+        if (paths.length > 1 && opened) {
           setStatus({
             kind: "info",
             message: `${paths.length} éléments déposés — seule « ${fileNameOf(path)} » a été ouverte.`,
@@ -341,29 +478,36 @@ export default function App() {
   }, [openArchive]);
 
   const handleExtract = useCallback(
-    async (destDir: string, password: string | null, selection: string[]) => {
-      if (!archive) return;
+    async (
+      destDir: string,
+      password: string | null,
+      selection: string[],
+      path: string,
+    ) => {
+      if (!path || busyRef.current) return;
+      const generation = startUiOperation("extract");
       const id = beginOperation();
-      setBusy(true);
       setStatus(null);
       setExtractDest(null);
       try {
         const result = await extractArchive(
           id,
-          archive.path,
+          path,
           destDir,
           password,
           selection.length > 0 ? selection : null,
         );
+        if (!isCurrentUiOperation(generation)) return;
         setStatus({
           kind: "success",
           message: `${result.files} fichier(s) · ${formatBytes(result.bytes)} extraits en ${formatDuration(result.elapsedMs)} vers ${destDir}`,
         });
         setLastResult(result);
         setExtractDest(destDir);
-        setPendingPath(null);
-        setPendingExtract(null);
+        setPendingAction(null);
+        setPendingPassword("");
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return;
         const appError = asAppError(error);
         if (appError.kind === "cancelled") {
           setStatus({ kind: "info", message: "Extraction annulée." });
@@ -372,20 +516,15 @@ export default function App() {
             kind: "error",
             message: `Échec de l'extraction : ${appError.message}`,
           });
-          // Comme pour le listing : prompt de mot de passe si le backend
-          // signale un mot de passe manquant/incorrect (pas si corrompu).
           if (appError.kind === "passwordRequired") {
-            setPendingPath(archive.path);
-            setPendingExtract({ destDir, selection });
+            setPendingAction({ kind: "extract", path, destDir, selection });
           }
         }
       } finally {
-        setBusy(false);
-        setProgress(null);
-        setCancellable(false);
+        finishUiOperation(generation);
       }
     },
-    [archive],
+    [startUiOperation, finishUiOperation, isCurrentUiOperation],
   );
 
   const handleCreate = useCallback(
@@ -395,8 +534,9 @@ export default function App() {
       password: string | null,
       format: CreateFormat,
     ) => {
+      if (busyRef.current) return;
+      const generation = startUiOperation("create");
       const id = beginOperation();
-      setBusy(true);
       setStatus(null);
       // Le TAR ne sait pas chiffrer : le mot de passe éventuel est
       // explicitement ignoré, jamais silencieusement.
@@ -409,6 +549,7 @@ export default function App() {
             : format === "targz" || format === "tarzst"
               ? await createTar(id, dest, sources, format)
               : await createZip(id, dest, sources, effective);
+        if (!isCurrentUiOperation(generation)) return;
         setStatus({
           kind: "success",
           message: `${result.files} fichier(s) · ${formatBytes(result.bytes)} compressé(s) en ${formatDuration(result.elapsedMs)} → ${dest}${
@@ -421,6 +562,7 @@ export default function App() {
         // chiffrée a son en-tête protégé, le listing l'exige donc.
         await openArchive(dest, password, false);
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return;
         const appError = asAppError(error);
         if (appError.kind === "cancelled") {
           setStatus({ kind: "info", message: "Création annulée." });
@@ -431,28 +573,35 @@ export default function App() {
           });
         }
       } finally {
-        setBusy(false);
-        setProgress(null);
-        setCancellable(false);
+        finishUiOperation(generation);
       }
     },
-    [openArchive],
+    [
+      openArchive,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+    ],
   );
 
   // Test d'intégrité : vérifie toutes les entrées (CRC) sans extraction.
   const handleTest = useCallback(
-    async (password: string | null) => {
-      if (!archive) return;
+    async (password: string | null, path: string) => {
+      if (!path || busyRef.current) return;
+      const generation = startUiOperation("test");
       const id = beginOperation();
-      setBusy(true);
       setStatus(null);
       try {
-        const result = await testArchive(id, archive.path, password);
+        const result = await testArchive(id, path, password);
+        if (!isCurrentUiOperation(generation)) return;
         setStatus({
           kind: "success",
-          message: `${archive.name} est intègre — ${result.files} fichier(s) · ${formatBytes(result.bytes)} vérifiés en ${formatDuration(result.elapsedMs)}`,
+          message: `${fileNameOf(path)} est intègre — ${result.files} fichier(s) · ${formatBytes(result.bytes)} vérifiés en ${formatDuration(result.elapsedMs)}`,
         });
+        setPendingAction(null);
+        setPendingPassword("");
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return;
         const appError = asAppError(error);
         if (appError.kind === "cancelled") {
           setStatus({ kind: "info", message: "Test annulé." });
@@ -461,7 +610,7 @@ export default function App() {
             kind: "error",
             message: `Test impossible — mot de passe requis : ${appError.message}`,
           });
-          setPendingPath(archive.path);
+          setPendingAction({ kind: "test", path });
         } else {
           setStatus({
             kind: "error",
@@ -469,36 +618,57 @@ export default function App() {
           });
         }
       } finally {
-        setBusy(false);
-        setProgress(null);
-        setCancellable(false);
+        finishUiOperation(generation);
       }
     },
-    [archive],
+    [startUiOperation, finishUiOperation, isCurrentUiOperation],
   );
 
   // Découpe de l'archive ouverte en volumes (dest.001, .002, …).
   const handleSplit = useCallback(
     async (partSize: number) => {
-      if (!archive) return;
+      if (!archive || busyRef.current) return;
+      if (isVolumePartName(archive.name)) {
+        setStatus({
+          kind: "error",
+          message: "Une partie de volume ne peut pas être découpée une nouvelle fois.",
+        });
+        return;
+      }
+      const generation = startUiOperation("split");
       setSplitOpen(false);
-      // Le nom de base est libre : l'utilisateur choisit la destination.
-      const destBase = await save({
-        title: "Nom de base des volumes",
-        filters: [],
-      });
-      if (typeof destBase !== "string" || destBase.length === 0) return;
-      const id = beginOperation();
-      setBusy(true);
       setStatus(null);
       try {
-        const result = await splitArchive(id, archive.path, destBase, partSize);
+        const destBase = await save({
+          title: "Nom de base des volumes",
+          defaultPath: archive.path,
+          filters: [],
+        });
+        if (!isCurrentUiOperation(generation)) return;
+        if (typeof destBase !== "string" || destBase.length === 0) return;
+        const normalizedBase = ensureVolumeBase(destBase, archive.name);
+        if (!normalizedBase) {
+          setStatus({
+            kind: "error",
+            message: "Choisissez une base sans suffixe .NNN et compatible avec le format de l'archive.",
+          });
+          return;
+        }
+        const id = beginOperation();
+        const result = await splitArchive(
+          id,
+          archive.path,
+          normalizedBase,
+          partSize,
+        );
+        if (!isCurrentUiOperation(generation)) return;
         setLastResult(result);
         setStatus({
           kind: "success",
-          message: `Archive découpée en ${result.files} volume(s) · ${formatBytes(result.bytes)} en ${formatDuration(result.elapsedMs)} → ${destBase}.001`,
+          message: `Archive découpée en ${result.files} volume(s) · ${formatBytes(result.bytes)} en ${formatDuration(result.elapsedMs)} → ${normalizedBase}.001`,
         });
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return;
         const appError = asAppError(error);
         if (appError.kind === "cancelled") {
           setStatus({ kind: "info", message: "Découpe annulée." });
@@ -509,22 +679,26 @@ export default function App() {
           });
         }
       } finally {
-        setBusy(false);
-        setProgress(null);
-        setCancellable(false);
+        finishUiOperation(generation);
       }
     },
-    [archive],
+    [
+      archive,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+    ],
   );
 
   // Aperçu d'une entrée : lecture mémoire côté backend, aucun fichier écrit.
   const handlePreview = useCallback(
     async (entryPath: string, password: string | null) => {
-      if (!archive) return;
-      setBusy(true);
+      if (!archive || busyRef.current) return;
+      const generation = startUiOperation("preview");
       setStatus(null);
       try {
         const payload = await previewEntry(archive.path, entryPath, password);
+        if (!isCurrentUiOperation(generation)) return;
         setPreview({
           entryName: fileNameOf(entryPath),
           kind: payload.kind,
@@ -532,136 +706,228 @@ export default function App() {
           content: payload.content,
         });
       } catch (error) {
+        if (!isCurrentUiOperation(generation)) return;
         const appError = asAppError(error);
         setStatus({
           kind: "error",
           message: `Aperçu impossible : ${appError.message}`,
         });
       } finally {
-        setBusy(false);
+        finishUiOperation(generation);
       }
     },
-    [archive],
+    [
+      archive,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+    ],
   );
 
   // Somme SHA-256 de l'archive (volumes réassemblés au besoin).
   const handleChecksum = useCallback(async () => {
-    if (!archive) return;
-    setBusy(true);
+    if (!archive || busyRef.current) return;
+    const generation = startUiOperation("checksum");
     setStatus(null);
     try {
       const result = await checksumArchive(archive.path);
+      if (!isCurrentUiOperation(generation)) return;
       setStatus({
         kind: "success",
         message: `SHA-256 (${formatBytes(result.bytes)}) — ${result.fileName}`,
         checksum: result.checksum,
       });
     } catch (error) {
+      if (!isCurrentUiOperation(generation)) return;
       const appError = asAppError(error);
       setStatus({
         kind: "error",
         message: `Échec du calcul : ${appError.message}`,
       });
     } finally {
-      setBusy(false);
+      finishUiOperation(generation);
     }
-  }, [archive]);
+  }, [
+    archive,
+    startUiOperation,
+    finishUiOperation,
+    isCurrentUiOperation,
+  ]);
 
   // Export du fichier .sha256 à l'emplacement choisi.
   const handleExportChecksum = useCallback(async () => {
-    if (!archive || !status?.checksum) return;
-    const dest = await save({
-      title: "Exporter la somme SHA-256",
-      defaultPath: `${archive.path}.sha256`,
-      filters: [{ name: "Somme SHA-256", extensions: ["sha256"] }],
-    });
-    if (typeof dest !== "string" || dest.length === 0) return;
-    setBusy(true);
+    if (!archive || !status?.checksum || busyRef.current) return;
+    const generation = startUiOperation("export");
+    const checksum = status.checksum;
     try {
-      await exportChecksum(archive.path, dest);
+      const dest = await save({
+        title: "Exporter la somme SHA-256",
+        defaultPath: `${archive.path}.sha256`,
+        filters: [{ name: "Somme SHA-256", extensions: ["sha256"] }],
+      });
+      if (!isCurrentUiOperation(generation)) return;
+      if (typeof dest !== "string" || dest.length === 0) return;
+      const result = await exportChecksum(archive.path, dest);
+      if (!isCurrentUiOperation(generation)) return;
+      const changed = result.checksum !== checksum;
       setStatus({
-        kind: "success",
-        message: `Somme SHA-256 exportée → ${dest}`,
-        // Le hash reste affiché (copiable) après l'export.
-        checksum: status.checksum,
+        kind: changed ? "info" : "success",
+        message: changed
+          ? `Archive modifiée pendant l'export ; nouvelle somme SHA-256 exportée → ${dest}`
+          : `Somme SHA-256 exportée → ${dest}`,
+        // Toujours afficher le hash du fichier réellement écrit.
+        checksum: result.checksum,
       });
     } catch (error) {
+      if (!isCurrentUiOperation(generation)) return;
       const appError = asAppError(error);
       setStatus({
         kind: "error",
         message: `Échec de l'export : ${appError.message}`,
       });
     } finally {
-      setBusy(false);
+      finishUiOperation(generation);
     }
-  }, [archive, status]);
+  }, [
+    archive,
+    status,
+    startUiOperation,
+    finishUiOperation,
+    isCurrentUiOperation,
+  ]);
 
   const pickExtractDir = useCallback(
     async (password: string | null, selection: string[]) => {
-      const destDir = await open({ directory: true, multiple: false });
-      if (typeof destDir === "string" && destDir.length > 0) {
-        await handleExtract(destDir, password, selection);
+      if (!archive || busyRef.current) return;
+      const path = archive.path;
+      const generation = startUiOperation("pick-extract");
+      let destDir: string | null = null;
+      try {
+        const picked = await open({ directory: true, multiple: false });
+        if (typeof picked === "string" && picked.length > 0) destDir = picked;
+      } catch (error) {
+        if (isCurrentUiOperation(generation)) {
+          reportNativeError("Impossible de choisir la destination", error);
+        }
+      } finally {
+        finishUiOperation(generation);
+      }
+      if (destDir && isCurrentUiOperation(generation)) {
+        await handleExtract(destDir, password, selection, path);
       }
     },
-    [handleExtract],
+    [
+      archive,
+      handleExtract,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+      reportNativeError,
+    ],
   );
 
   const pickCreateFiles = useCallback(async () => {
-    const picked = await open({
-      multiple: true,
-      filters: [{ name: "Tous les fichiers", extensions: ["*"] }],
-    });
-    if (Array.isArray(picked) && picked.length > 0) {
-      setSources(picked);
-      setCreating(true);
-      // Nouvelle session de création : saisie et format réinitialisés.
-      setCreateFormat("zip");
-      setEncryptionEnabled(false);
-      setCreatePassword("");
-      setCreatePasswordConfirm("");
+    if (busyRef.current) return;
+    const generation = startUiOperation("pick-create");
+    let picked: string[] | null = null;
+    try {
+      const result = await open({
+        multiple: true,
+        filters: [{ name: "Tous les fichiers", extensions: ["*"] }],
+      });
+      if (isCurrentUiOperation(generation) && Array.isArray(result)) {
+        picked = result;
+      }
+    } catch (error) {
+      if (isCurrentUiOperation(generation)) {
+        reportNativeError("Impossible de choisir les sources", error);
+      }
+    } finally {
+      finishUiOperation(generation);
     }
-  }, []);
+    if (!isCurrentUiOperation(generation) || !picked || picked.length === 0) return;
+    setSources(picked);
+    setCreating(true);
+    // Nouvelle session de création : saisie et format réinitialisés.
+    setCreateFormat("zip");
+    setEncryptionEnabled(false);
+    setCreatePassword("");
+    setCreatePasswordConfirm("");
+  }, [
+    startUiOperation,
+    finishUiOperation,
+    isCurrentUiOperation,
+    reportNativeError,
+  ]);
 
   // Ajoute des sources supplémentaires (fichiers ou dossiers) à l'archive
   // en cours de création, sans doublons.
-  const addCreateSources = useCallback(async (directory: boolean) => {
-    const picked = await open({
-      multiple: true,
-      directory,
-      ...(directory
-        ? {}
-        : { filters: [{ name: "Tous les fichiers", extensions: ["*"] }] }),
-    });
-    if (Array.isArray(picked) && picked.length > 0) {
+  const addCreateSources = useCallback(
+    async (directory: boolean) => {
+      if (busyRef.current) return;
+      const generation = startUiOperation("pick-sources");
+      let picked: string[] | null = null;
+      try {
+        const result = await open({
+          multiple: true,
+          directory,
+          ...(directory
+            ? {}
+            : { filters: [{ name: "Tous les fichiers", extensions: ["*"] }] }),
+        });
+        if (isCurrentUiOperation(generation) && Array.isArray(result)) {
+          picked = result;
+        }
+      } catch (error) {
+        if (isCurrentUiOperation(generation)) {
+          reportNativeError("Impossible d'ajouter les sources", error);
+        }
+      } finally {
+        finishUiOperation(generation);
+      }
+      if (!isCurrentUiOperation(generation) || !picked || picked.length === 0) return;
       setSources((prev) => [...new Set([...prev, ...picked])]);
       setCreating(true);
-    }
-  }, []);
+    },
+    [
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+      reportNativeError,
+    ],
+  );
 
   const retryWithPassword = useCallback(() => {
-    if (!pendingPath) return;
+    const pending = pendingAction;
+    if (!pending) return;
     const password = pendingPassword.length > 0 ? pendingPassword : null;
-    // Extraction échouée : on rejoue avec le mot de passe saisi ; sinon,
-    // on relance le listing.
-    if (pendingExtract) {
-      void handleExtract(
-        pendingExtract.destDir,
-        password,
-        pendingExtract.selection,
-      );
-    } else {
-      void openArchive(pendingPath, password);
+    switch (pending.kind) {
+      case "extract":
+        void handleExtract(
+          pending.destDir,
+          password,
+          pending.selection,
+          pending.path,
+        );
+        break;
+      case "test":
+        void handleTest(password, pending.path);
+        break;
+      case "open":
+        void openArchive(pending.path, password);
+        break;
     }
   }, [
-    pendingPath,
-    pendingExtract,
+    pendingAction,
     pendingPassword,
     openArchive,
     handleExtract,
+    handleTest,
   ]);
 
   const pickSavePath = useCallback(
     async (sources: string[]) => {
+      if (busyRef.current || sources.length === 0) return;
       // Le mot de passe est validé avant même le choix de l'emplacement.
       const password = effectiveCreatePassword(
         encryptionEnabled,
@@ -675,21 +941,34 @@ export default function App() {
         });
         return;
       }
+      const format = createFormat;
       const filters =
-        createFormat === "sevenz"
+        format === "sevenz"
           ? [{ name: "Archive 7z", extensions: ["7z"] }]
-          : createFormat === "targz"
+          : format === "targz"
             ? [{ name: "Archive TAR.GZ", extensions: ["gz", "tgz"] }]
-            : createFormat === "tarzst"
+            : format === "tarzst"
               ? [{ name: "Archive TAR.ZST", extensions: ["zst", "tzst"] }]
               : [{ name: "Archive ZIP", extensions: ["zip"] }];
-      const dest = await save({ filters });
-      if (typeof dest === "string" && dest.length > 0) {
-        // Suffixe conforme au format : « x.gz » seul serait illisible à
-        // l'ouverture (seuls tar.gz/tgz sont reconnus).
-        const normalized = ensureCreateExtension(dest, createFormat);
-        await handleCreate(normalized, sources, password, createFormat);
+      const generation = startUiOperation("pick-save");
+      let dest: string | null = null;
+      try {
+        const picked = await save({ filters });
+        if (isCurrentUiOperation(generation) && typeof picked === "string") {
+          dest = picked;
+        }
+      } catch (error) {
+        if (isCurrentUiOperation(generation)) {
+          reportNativeError("Impossible de choisir la destination", error);
+        }
+      } finally {
+        finishUiOperation(generation);
       }
+      if (!dest || !isCurrentUiOperation(generation)) return;
+      // Suffixe conforme au format : « x.gz » seul serait illisible à
+      // l'ouverture (seuls tar.gz/tgz sont reconnus).
+      const normalized = ensureCreateExtension(dest, format);
+      await handleCreate(normalized, sources, password, format);
     },
     [
       handleCreate,
@@ -698,12 +977,23 @@ export default function App() {
       createPassword,
       createPasswordConfirm,
       createPwdError,
+      startUiOperation,
+      finishUiOperation,
+      isCurrentUiOperation,
+      reportNativeError,
     ],
   );
 
   // Raccourcis clavier : Ctrl+O ouvrir, Ctrl+N nouvelle archive.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        document.querySelector(
+          '[role="dialog"][aria-modal="true"], .password-prompt',
+        )
+      ) {
+        return;
+      }
       if (!event.ctrlKey || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key === "o" && !busy) {
@@ -723,6 +1013,14 @@ export default function App() {
   useEffect(() => {
     let buffer = "";
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        document.querySelector(
+          '[role="dialog"][aria-modal="true"], .password-prompt',
+        )
+      ) {
+        buffer = "";
+        return;
+      }
       const tag = document.activeElement?.tagName;
       if (
         event.key.length !== 1 ||
@@ -750,7 +1048,23 @@ export default function App() {
   return (
     <div className="app">
       {busy && (
-        <div className="busy-bar" aria-hidden="true">
+        <div
+          className="busy-bar"
+          role="progressbar"
+          aria-label="Opération en cours"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={
+            progress && progress.total > 0
+              ? Math.min(100, (progress.done / progress.total) * 100)
+              : undefined
+          }
+          aria-valuetext={
+            progress && progress.total > 0
+              ? `${Math.round((progress.done / progress.total) * 100)} %`
+              : busyAction ?? "Opération en cours"
+          }
+        >
           {progress && progress.total > 0 ? (
             <div
               className="busy-fill"
@@ -766,7 +1080,7 @@ export default function App() {
       {busy && cancellable && (
         <button
           className="cancel-button"
-          onClick={() => void cancelOperation(opIdRef.current)}
+          onClick={() => void cancelCurrentOperation()}
           title="Annuler l'opération en cours"
         >
           ANNULER
@@ -791,7 +1105,14 @@ export default function App() {
           )}
           <button
             className="ghost"
-            onClick={() => setSettingsOpen(true)}
+            disabled={busy}
+            onClick={() => {
+              setSplitOpen(false);
+              setPreview(null);
+              setPendingAction(null);
+              setPendingPassword("");
+              setSettingsOpen(true);
+            }}
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}
             aria-label="Paramètres"
@@ -804,7 +1125,7 @@ export default function App() {
       {settingsOpen && (
         <SettingsPanel
           settings={settings}
-          onChange={setSettings}
+          onChange={updateSettings}
           onClose={() => setSettingsOpen(false)}
         />
       )}
@@ -836,14 +1157,13 @@ export default function App() {
               <code className="status-hash">{status.checksum}</code>
               <button
                 className="status-action"
-                onClick={() =>
-                  void navigator.clipboard.writeText(status.checksum ?? "")
-                }
+                onClick={() => void copyText(status.checksum ?? "")}
               >
                 Copier
               </button>
               <button
                 className="status-action"
+                disabled={busy}
                 onClick={() => void handleExportChecksum()}
               >
                 Exporter…
@@ -853,7 +1173,7 @@ export default function App() {
           {status.kind === "success" && extractDest && (
             <button
               className="status-action"
-              onClick={() => void revealItemInDir(extractDest)}
+              onClick={() => void revealFolder(extractDest)}
             >
               Ouvrir le dossier
             </button>
@@ -868,39 +1188,19 @@ export default function App() {
         </div>
       )}
 
-      {pendingPath && (
-        <div className="password-prompt" role="alert">
-          <span className="password-prompt-label">
-            {pendingExtract
-              ? `Extraction de « ${fileNameOf(pendingPath)} » impossible — mot de passe requis ?`
-              : `Lecture de « ${fileNameOf(pendingPath)} » impossible — mot de passe requis ?`}
-          </span>
-          <input
-            type="password"
-            placeholder="Mot de passe"
-            // Focus immédiat : le prompt n'apparaît que pour saisir.
-            autoFocus
-            value={pendingPassword}
-            onChange={(e) => setPendingPassword(e.target.value)}
-            aria-label="Mot de passe de l'archive"
-          />
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={retryWithPassword}
-          >
-            Réessayer
-          </button>
-          <button
-            className="ghost"
-            onClick={() => {
-              setPendingPath(null);
-              setPendingExtract(null);
-            }}
-          >
-            Annuler
-          </button>
-        </div>
+      {pendingAction && (
+        <PasswordPrompt
+          path={pendingAction.path}
+          action={pendingAction.kind}
+          busy={busy}
+          password={pendingPassword}
+          onPasswordChange={setPendingPassword}
+          onRetry={retryWithPassword}
+          onCancel={() => {
+            setPendingAction(null);
+            setPendingPassword("");
+          }}
+        />
       )}
 
       <main className="main">
@@ -924,15 +1224,24 @@ export default function App() {
           />
         ) : archive ? (
           <ArchiveView
+            key={`${archive.path}:${archiveRevision}`}
             archiveName={archive.name}
             format={archive.format}
             entries={archive.entries}
             busy={busy}
+            busyAction={busyAction}
+            canSplit={!isVolumePartName(archive.name)}
             onExtract={(password, selection) =>
               void pickExtractDir(password, selection)
             }
-            onTest={(password) => void handleTest(password)}
-            onSplit={() => setSplitOpen(true)}
+            onTest={(password) => void handleTest(password, archive.path)}
+            onSplit={() => {
+              setSettingsOpen(false);
+              setPreview(null);
+              setPendingAction(null);
+              setPendingPassword("");
+              setSplitOpen(true);
+            }}
             onChecksum={() => void handleChecksum()}
             onPreview={(entryPath, password) =>
               void handlePreview(entryPath, password)
@@ -961,8 +1270,14 @@ export default function App() {
                 <button
                   className="ghost"
                   onClick={() => {
-                    clearHistory();
-                    setHistory([]);
+                    if (clearHistory()) {
+                      setHistory([]);
+                    } else {
+                      setStatus({
+                        kind: "error",
+                        message: "Impossible d'effacer l'historique localement.",
+                      });
+                    }
                   }}
                 >
                   Effacer l'historique

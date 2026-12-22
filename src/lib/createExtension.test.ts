@@ -16,6 +16,9 @@ describe("ensureCreateExtension", () => {
     expect(ensureCreateExtension("x.tar", "targz")).toBe("x.tar.gz");
     expect(ensureCreateExtension("x.7z", "zip")).toBe("x.zip");
     expect(ensureCreateExtension("x.tgz", "tarzst")).toBe("x.tar.zst");
+    expect(ensureCreateExtension("x.tar.xz", "targz")).toBe("x.tar.gz");
+    expect(ensureCreateExtension("x.txz", "tarzst")).toBe("x.tar.zst");
+    expect(ensureCreateExtension("x.rar", "zip")).toBe("x.zip");
   });
 
   it("préserve les points qui ne sont pas des extensions d'archive", () => {

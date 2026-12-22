@@ -21,20 +21,18 @@ export interface AppError {
  * traité comme un échec générique.
  */
 export function asAppError(error: unknown): AppError {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "kind" in error &&
-    "message" in error &&
-    typeof (error as AppError).message === "string"
-  ) {
-    const { kind } = error as { kind: unknown };
-    if (
-      kind === "cancelled" ||
-      kind === "passwordRequired" ||
-      kind === "failed"
-    ) {
-      return error as AppError;
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message: unknown }).message;
+    if (typeof message === "string") {
+      const kind = (error as { kind?: unknown }).kind;
+      if (
+        kind === "cancelled" ||
+        kind === "passwordRequired" ||
+        kind === "failed"
+      ) {
+        return error as AppError;
+      }
+      return { kind: "failed", message };
     }
   }
   return { kind: "failed", message: String(error) };
@@ -168,6 +166,9 @@ export function checksumArchive(path: string): Promise<ChecksumResult> {
 }
 
 /** Écrit un fichier `.sha256` à l'emplacement choisi. */
-export function exportChecksum(path: string, dest: string): Promise<void> {
-  return invoke<void>("export_checksum", { path, dest });
+export function exportChecksum(
+  path: string,
+  dest: string,
+): Promise<ChecksumResult> {
+  return invoke<ChecksumResult>("export_checksum", { path, dest });
 }

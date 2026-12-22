@@ -18,9 +18,14 @@ UI en français.
 
 ## Règles Tauri 2 (non négociables)
 - Toute commande IPC Rust est `async fn` et déclarée dans `generate_handler!`.
-- Les chemins provenant du frontend (sources, destinations, entrées) sont
-  validés côté Rust : refus de `..`, de chemins absolus et de préfixes Windows
-  (voir `safe_join` dans `src-tauri/src/lib.rs`).
+- Les noms d'entrées d'archive (`entries`, `entry_name`) restent relatifs :
+  refus de `..`, de chemins absolus et de préfixes Windows (voir `safe_join`
+  dans `src-tauri/src/lib.rs`).
+- Les chemins filesystem natifs (`path`, `dest_dir`, `dest`, `sources`, `src`,
+  `dest_base`) peuvent être absolus pour les dialogues Tauri, avec accord du
+  mainteneur. Rust refuse les octets NUL et les composants `..`, exige un
+  chemin absolu et canonicalise les destinations avant écriture. Cette
+  exception ne dispense pas de valider les entrées d'archive.
 - Capabilities au moindre privilège : pas d'élargissement de permissions ni de
   wildcard sans justification dans la PR.
 - Ne pas modifier `tauri.conf.json` sans accord explicite du mainteneur.

@@ -867,6 +867,10 @@ input:focus {
   font-size: 14px;
 }
 
+.password-backdrop {
+  z-index: 20;
+}
+
 .password-prompt {
   margin: 10px 16px;
   padding: 10px 12px;
