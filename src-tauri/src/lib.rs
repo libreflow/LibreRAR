@@ -5109,6 +5109,7 @@ mod tests {
     fn creation_tar_preserve_fichiers_creux() {
         let root = temp_root("tar-sparse");
         let source_dir = root.join("sources");
+        fs::create_dir_all(&source_dir).unwrap();
         let sparse = source_dir.join("sparse.bin");
         let file = File::create(&sparse).unwrap();
         file.set_len(8 * 1024 * 1024).unwrap();
