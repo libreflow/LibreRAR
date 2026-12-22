@@ -55,6 +55,10 @@ describe("asAppError", () => {
       message: "Fichier introuvable",
     });
     expect(asAppError({ kind: "autre", message: "x" }).kind).toBe("failed");
+    expect(asAppError({ message: "Détail utile" })).toEqual({
+      kind: "failed",
+      message: "Détail utile",
+    });
     expect(asAppError(null).kind).toBe("failed");
   });
 });

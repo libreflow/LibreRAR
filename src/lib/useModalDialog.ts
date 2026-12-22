@@ -27,21 +27,43 @@ export function useModalDialog(onClose: () => void) {
     dialogRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      // Si plusieurs modales sont montées, seule la dernière est active.
+      // Les autres ne doivent ni se fermer ni piéger le focus en même temps.
+      const modals = document.querySelectorAll<HTMLElement>(
+        '[role="dialog"][aria-modal="true"]',
+      );
+      if (modals.length > 0 && modals[modals.length - 1] !== dialog) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
-      const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
-        "button, input, [href]",
-      );
-      if (!focusables || focusables.length === 0) return;
+      const focusables = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          "button, input, select, textarea, [href], [tabindex]:not([tabindex='-1'])",
+        ),
+      ).filter((element) => !element.hasAttribute("disabled"));
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
       const first = focusables[0]!;
       const last = focusables[focusables.length - 1]!;
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement;
+      if (!dialog.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (
+        event.shiftKey &&
+        (active === first || active === dialog)
+      ) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && active === last) {
         event.preventDefault();
         first.focus();
       }

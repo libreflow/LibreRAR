@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "./settings";
 
 // Stockage en mémoire pour isoler les tests de l'environnement.
@@ -71,5 +71,13 @@ describe("settings", () => {
     };
     saveSettings(settings, storage);
     expect(loadSettings(storage)).toEqual(settings);
+  });
+
+  it("retourne false sans lever d'exception si le stockage est bloqué", () => {
+    storage = new MemoryStorage();
+    vi.spyOn(storage, "setItem").mockImplementation(() => {
+      throw new Error("stockage bloqué");
+    });
+    expect(saveSettings(DEFAULT_SETTINGS, storage)).toBe(false);
   });
 });

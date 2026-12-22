@@ -8,7 +8,7 @@ const CREATE_SUFFIX: Record<CreateFormat, string> = {
   tarzst: ".tar.zst",
 };
 
-const KNOWN_EXTENSIONS = /\.(zip|7z|gz|tgz|zst|tzst|tar)$/i;
+const KNOWN_EXTENSIONS = /\.(zip|jar|rar|7z|gz|tgz|xz|txz|zst|tzst|tar)$/i;
 
 /**
  * Normalise la destination choisie : le suffixe doit correspondre au

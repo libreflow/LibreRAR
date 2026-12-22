@@ -18,6 +18,8 @@ interface ArchiveViewProps {
   format: ArchiveFormat;
   entries: ArchiveEntry[];
   busy: boolean;
+  busyAction: string | null;
+  canSplit: boolean;
   onExtract: (password: string | null, selection: string[]) => void;
   onTest: (password: string | null) => void;
   onSplit: () => void;
@@ -40,6 +42,8 @@ export default function ArchiveView({
   format,
   entries,
   busy,
+  busyAction,
+  canSplit,
   onExtract,
   onTest,
   onSplit,
@@ -58,6 +62,13 @@ export default function ArchiveView({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "/") return;
+      if (
+        document.querySelector(
+          '[role="dialog"][aria-modal="true"], .password-prompt',
+        )
+      ) {
+        return;
+      }
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       event.preventDefault();
@@ -90,6 +101,7 @@ export default function ArchiveView({
   };
 
   const toggle = (path: string) => {
+    if (busy) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(path)) {
@@ -102,6 +114,7 @@ export default function ArchiveView({
   };
 
   const toggleAllVisible = () => {
+    if (busy) return;
     setSelected((prev) => {
       const allSelected = visible.every((e) => prev.has(e.path));
       const next = new Set(prev);
@@ -166,6 +179,17 @@ export default function ArchiveView({
     rows[next]?.focus();
   };
 
+  const extractBusy = busyAction === "extract";
+  const testBusy = busyAction === "test";
+  const splitBusy = busyAction === "split";
+  const checksumBusy = busyAction === "checksum";
+  const visibleSelectedCount = visible.filter((entry) =>
+    selected.has(entry.path),
+  ).length;
+  const allVisibleSelected =
+    visible.length > 0 && visibleSelectedCount === visible.length;
+  const mixedSelection = visibleSelectedCount > 0 && !allVisibleSelected;
+
   return (
     <section className="archive-view">
       <div className="archive-toolbar">
@@ -199,7 +223,7 @@ export default function ArchiveView({
             onExtract(password.length > 0 ? password : null, selection)
           }
         >
-          {busy ? (
+          {extractBusy ? (
             <>
               <LoaderIcon className="spin" /> Extraction…
             </>
@@ -214,7 +238,7 @@ export default function ArchiveView({
           onClick={() => onTest(password.length > 0 ? password : null)}
           title="Vérifier l'intégrité des entrées (CRC) sans extraction"
         >
-          {busy ? (
+          {testBusy ? (
             <>
               <LoaderIcon className="spin" /> Test…
             </>
@@ -223,18 +247,34 @@ export default function ArchiveView({
           )}
         </button>
         <button
-          disabled={busy}
+          disabled={busy || !canSplit}
           onClick={onSplit}
-          title="Découper l'archive en volumes"
+          title={
+            canSplit
+              ? "Découper l'archive en volumes"
+              : "Une partie de volume ne peut pas être découpée une nouvelle fois"
+          }
         >
-          Découper…
+          {splitBusy ? (
+            <>
+              <LoaderIcon className="spin" /> Découpage…
+            </>
+          ) : (
+            "Découper…"
+          )}
         </button>
         <button
           disabled={busy}
           onClick={onChecksum}
           title="Calculer la somme SHA-256 de l'archive"
         >
-          SHA-256
+          {checksumBusy ? (
+            <>
+              <LoaderIcon className="spin" /> SHA-256…
+            </>
+          ) : (
+            "SHA-256"
+          )}
         </button>
       </div>
 
@@ -242,7 +282,7 @@ export default function ArchiveView({
         className="entry-table"
         role="table"
         aria-label={`Contenu de ${archiveName}`}
-        aria-rowcount={entries.length + 1}
+        aria-rowcount={visible.length + 1 + (visible.length === 0 ? 1 : 0)}
         aria-colcount={6}
         ref={tableRef}
         onKeyDown={navigateRows}
@@ -254,13 +294,19 @@ export default function ArchiveView({
               className="checkbox"
               role="checkbox"
               aria-checked={
-                visible.length > 0 && visible.every((e) => selected.has(e.path))
+                visible.length === 0
+                  ? false
+                  : mixedSelection
+                    ? "mixed"
+                    : allVisibleSelected
               }
+              disabled={busy || visible.length === 0}
               onClick={toggleAllVisible}
-              aria-label="Tout sélectionner"
+              aria-label={
+                mixedSelection ? "Sélection partielle" : "Tout sélectionner"
+              }
             >
-              {visible.length > 0 &&
-              visible.every((e) => selected.has(e.path)) ? (
+              {allVisibleSelected || mixedSelection ? (
                 <SquareCheckIcon />
               ) : (
                 <SquareIcon />
@@ -331,7 +377,8 @@ export default function ArchiveView({
                 className="checkbox"
                 role="checkbox"
                 aria-checked={selected.has(entry.path)}
-                aria-label={`Sélectionner ${entryBaseName(entry.path)}`}
+                aria-label={`Sélectionner ${entry.path}`}
+                disabled={busy}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggle(entry.path);
@@ -367,7 +414,7 @@ export default function ArchiveView({
                   type="button"
                   className="ghost preview-button"
                   disabled={busy}
-                  aria-label={`Aperçu de ${entryBaseName(entry.path)}`}
+                  aria-label={`Aperçu de ${entry.path}`}
                   title="Aperçu (texte/images)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -384,8 +431,8 @@ export default function ArchiveView({
           </div>
         ))}
         {visible.length === 0 && (
-          <div className="entry-empty">
-            Aucune entrée ne correspond au filtre.
+          <div className="entry-empty" role="row">
+            <span role="cell">Aucune entrée ne correspond au filtre.</span>
           </div>
         )}
       </div>

@@ -60,6 +60,11 @@ export function loadSettings(
 export function saveSettings(
   settings: AppSettings,
   storage: Storage = window.localStorage,
-): void {
-  storage.setItem(STORAGE_KEY, JSON.stringify(settings));
+): boolean {
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    return true;
+  } catch {
+    return false;
+  }
 }

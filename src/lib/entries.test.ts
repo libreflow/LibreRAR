@@ -87,6 +87,7 @@ describe("implicitDirectories", () => {
     expect(paths).toContain("docs/img/");
     // Régression : les fichiers doivent être conservés dans le listing.
     expect(paths).toContain("docs/img/logo.png");
+    expect(result.find((entry) => entry.path === "docs/")?.encrypted).toBe(false);
   });
 
   it("conserve les fichiers sans dossier parent", () => {
